@@ -12,7 +12,9 @@
 // ============================================================================
 // Microphone input pin (ADC pin on ESP32-S3)
 // ESP32-S3 ADC1 pins: GPIO1, GPIO2, GPIO3, GPIO4, GPIO5, GPIO6, GPIO7, GPIO8, GPIO9, GPIO10
-#define MICROPHONE_PIN 1            // GPIO1 (ADC1_CH0 on ESP32-S3)
+#ifndef MICROPHONE_PIN
+#define MICROPHONE_PIN 1            // GPIO1 (ADC1_CH0 on ESP32-S3); classic ESP32 envs pass -D MICROPHONE_PIN=36
+#endif
 
 // Display configuration
 #define USE_OLED_DISPLAY 0          // Set to 1 to enable SSD1306 OLED

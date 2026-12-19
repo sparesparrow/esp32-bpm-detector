@@ -18,18 +18,43 @@ import subprocess
 import argparse
 from pathlib import Path
 import time
+import shutil
+
+
+def resolve_openocd() -> tuple[str | None, dict[str, str]]:
+    """Same lookup as scripts/find_openocd.sh: PlatformIO's openocd-esp32 with its own
+    scripts first, else the system openocd without them. Returns (binary, environment)."""
+    env = dict(os.environ)
+    pio = Path(env.get("PLATFORMIO_CORE_DIR", Path.home() / ".platformio")) / "packages" / "tool-openocd-esp32"
+    binary = pio / "bin" / "openocd"
+    if binary.is_file() and os.access(binary, os.X_OK):
+        env["OPENOCD_SCRIPTS"] = str(pio / "share" / "openocd" / "scripts")
+        return str(binary), env
+    if env.get("OPENOCD_SCRIPTS", "").startswith(str(pio) + os.sep):
+        del env["OPENOCD_SCRIPTS"]
+    return shutil.which("openocd"), env
+
 
 def check_openocd():
     """Check if OpenOCD is installed and has ESP32 support."""
+    openocd, env = resolve_openocd()
+    if not openocd:
+        print("❌ OpenOCD not installed")
+        print("Install with: pio pkg install --global --tool tool-openocd-esp32")
+        return False
     try:
         result = subprocess.run(
-            ["openocd", "--version"],
+            [openocd, "--version"],
             capture_output=True,
             text=True,
-            timeout=5
+            timeout=5,
+            env=env,
         )
         if result.returncode == 0:
-            print(f"✅ OpenOCD found: {result.stdout.split()[3]}")
+            version = (result.stdout + result.stderr).strip().splitlines()
+            print(f"✅ OpenOCD found: {openocd} ({version[0] if version else 'unknown version'})")
+            if "OPENOCD_SCRIPTS" not in env:
+                print("⚠️  System OpenOCD: it must provide board/esp32s3-builtin.cfg")
             return True
         else:
             print("❌ OpenOCD not found or not working")
@@ -115,15 +140,19 @@ def flash_via_jtag(project_dir, env="esp32s3"):
     
     # Flash command for ESP32-S3
     # Note: ESP32-S3 flash starts at 0x0 for bootloader, 0x10000 for app
+    openocd, openocd_env = resolve_openocd()
+    if not openocd:
+        print("❌ OpenOCD not found")
+        return False
     openocd_cmd = [
-        "openocd",
+        openocd,
         "-f", str(openocd_cfg),
         "-c", f"program_esp {firmware_path} 0x10000 verify reset exit"
     ]
     
     print(f"Running: {' '.join(openocd_cmd)}")
     
-    result = subprocess.run(openocd_cmd, cwd=project_dir)
+    result = subprocess.run(openocd_cmd, cwd=project_dir, env=openocd_env)
     
     if result.returncode == 0:
         print(f"✅ Firmware flashed successfully via JTAG")
@@ -140,8 +169,12 @@ def start_openocd_server(project_dir):
     
     openocd_cfg = project_dir / "openocd.cfg"
     
+    openocd, openocd_env = resolve_openocd()
+    if not openocd:
+        print("❌ OpenOCD not found")
+        return
     openocd_cmd = [
-        "openocd",
+        openocd,
         "-f", str(openocd_cfg)
     ]
     
@@ -151,7 +184,7 @@ def start_openocd_server(project_dir):
     print("")
     
     try:
-        subprocess.run(openocd_cmd, cwd=project_dir)
+        subprocess.run(openocd_cmd, cwd=project_dir, env=openocd_env)
     except KeyboardInterrupt:
         print("\n✅ OpenOCD server stopped")
 

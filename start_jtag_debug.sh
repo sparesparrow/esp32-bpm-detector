@@ -1,44 +1,31 @@
 #!/bin/bash
 # Start JTAG debugging session for ESP32-S3 using built-in USB JTAG
 
+cd "$(dirname "$0")" || exit 1
 LOG_FILE=".cursor/debug.log"
 OPENOCD_CFG="openocd.cfg"
+ELF=".pio/build/esp32-s3/firmware.elf"
 
 echo "Starting JTAG debugging for ESP32-S3..."
 echo "USB JTAG device: 303a:1001 (Espressif USB JTAG/serial debug unit)"
 
-# Find OpenOCD - prioritize PlatformIO's ESP32 version
-OPENOCD_BIN=""
-OPENOCD_SCRIPTS=""
-
-# Try PlatformIO's tool-openocd-esp32 first
-if [ -d "$HOME/.platformio/packages/tool-openocd-esp32" ]; then
-   OPENOCD_BIN="$HOME/.platformio/packages/tool-openocd-esp32/bin/openocd"
-   OPENOCD_SCRIPTS="$HOME/.platformio/packages/tool-openocd-esp32/share/openocd/scripts"
-fi
-
-# Fallback to system openocd (will likely fail with ESP32-S3)
-if [ -z "$OPENOCD_BIN" ] || [ ! -f "$OPENOCD_BIN" ]; then
-   OPENOCD_BIN=$(which openocd)
-fi
-
-if [ -z "$OPENOCD_BIN" ] || [ ! -f "$OPENOCD_BIN" ]; then
+# PlatformIO's openocd-esp32 first; a system openocd needs ESP32-S3 support of its own.
+if ! source scripts/find_openocd.sh; then
    echo "Error: OpenOCD not found."
    echo "Please install via: pio pkg install --global --tool tool-openocd-esp32"
    exit 1
 fi
 
 echo "Using OpenOCD: $OPENOCD_BIN"
-
-# Set OPENOCD_SCRIPTS environment variable if found
-if [ -n "$OPENOCD_SCRIPTS" ]; then
-   export OPENOCD_SCRIPTS
+if [ -n "${OPENOCD_SCRIPTS:-}" ]; then
    echo "Using scripts from: $OPENOCD_SCRIPTS"
+else
+   echo "Warning: system OpenOCD; it must provide board/esp32s3-builtin.cfg"
 fi
 
 # Clear log file
 mkdir -p .cursor
-> "$LOG_FILE"
+: > "$LOG_FILE"
 
 # Check if ESP32-S3 JTAG is connected
 if ! lsusb | grep -q "303a:1001"; then
@@ -61,10 +48,12 @@ if ! kill -0 $OPENOCD_PID 2>/dev/null; then
 fi
 
 echo "OpenOCD started (PID: $OPENOCD_PID)"
+[ -f "$ELF" ] || echo "Warning: $ELF not built yet: pio run -e esp32-s3"
 echo ""
 echo "Next steps:"
 echo "1. Connect GDB:"
-echo "   xtensa-esp32s3-elf-gdb -x gdbinit .pio/build/esp32s3/firmware.elf"
+echo "   xtensa-esp32s3-elf-gdb -x gdbinit $ELF"
+echo "2. In GDB, 'dumplogs' prints the firmware's JTAG log buffer and saves it to $LOG_FILE"
 echo ""
 echo "OpenOCD is running. Press Ctrl+C to stop."
 
