@@ -63,6 +63,8 @@ class BPMApiClient(private val baseUrl: String) {
                         try {
                             val bpmData = deserializeBPMData(body)
                             Result.success(bpmData)
+                        } catch (e: EmptyBodyException) {
+                            Result.failure(e)
                         } catch (e: Exception) {
                             Timber.e(e, "Failed to deserialize BPM data")
                             Result.failure(IOException("Failed to deserialize response: ${e.message}"))
@@ -87,6 +89,8 @@ class BPMApiClient(private val baseUrl: String) {
                     try {
                         val settings = deserializeBPMSettings(body)
                         Result.success(settings)
+                    } catch (e: EmptyBodyException) {
+                        Result.failure(e)
                     } catch (e: Exception) {
                         Timber.e(e, "Failed to deserialize settings")
                         Result.failure(IOException("Failed to deserialize response: ${e.message}"))
@@ -112,6 +116,8 @@ class BPMApiClient(private val baseUrl: String) {
                     try {
                         val health = deserializeBPMHealth(body)
                         Result.success(health)
+                    } catch (e: EmptyBodyException) {
+                        Result.failure(e)
                     } catch (e: Exception) {
                         Timber.e(e, "Failed to deserialize health data")
                         Result.failure(IOException("Failed to deserialize response: ${e.message}"))
@@ -181,12 +187,22 @@ class BPMApiClient(private val baseUrl: String) {
     }
 
     /**
+     * Parse a JSON object body. A 200 with no content is reported as an empty body, not as a
+     * JSON syntax error, so callers can tell "server sent nothing" from "server sent garbage".
+     */
+    private fun parseJsonBody(responseBody: ResponseBody): JSONObject {
+        val text = responseBody.string()
+        if (text.isBlank()) throw EmptyBodyException()
+        return JSONObject(text)
+    }
+
+    /**
      * Deserialize BPM data from JSON response
      * ESP32 /api/v1/bpm/current returns:
      *   {"bpm":120.0,"confidence":0.85,"signal_level":0.72,"status":"detecting","timestamp":12345}
      */
     private fun deserializeBPMData(responseBody: ResponseBody): BPMData {
-        val json = JSONObject(responseBody.string())
+        val json = parseJsonBody(responseBody)
         return BPMData(
             bpm = json.optDouble("bpm", 0.0).toFloat(),
             confidence = json.optDouble("confidence", 0.0).toFloat(),
@@ -202,7 +218,7 @@ class BPMApiClient(private val baseUrl: String) {
      *   {"sample_rate":25000,"fft_size":1024,"min_bpm":60,"max_bpm":200,...}
      */
     private fun deserializeBPMSettings(responseBody: ResponseBody): BPMSettings {
-        val json = JSONObject(responseBody.string())
+        val json = parseJsonBody(responseBody)
         return BPMSettings(
             minBpm = json.optInt("min_bpm", 60),
             maxBpm = json.optInt("max_bpm", 200),
@@ -218,7 +234,7 @@ class BPMApiClient(private val baseUrl: String) {
      *   {"status":"ok","uptime":12345,"heap":200000,"wifi_connected":true}
      */
     private fun deserializeBPMHealth(responseBody: ResponseBody): BPMHealth {
-        val json = JSONObject(responseBody.string())
+        val json = parseJsonBody(responseBody)
         return BPMHealth(
             status = json.optString("status", "unknown"),
             uptime = json.optLong("uptime", 0L),
@@ -256,4 +272,9 @@ class BPMApiClient(private val baseUrl: String) {
  * Custom HTTP exception
  */
 class HttpException(message: String) : IOException(message)
+
+/**
+ * A successful response without content
+ */
+class EmptyBodyException : IOException("Empty response body")
 

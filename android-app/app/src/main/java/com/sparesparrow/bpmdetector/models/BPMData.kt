@@ -61,6 +61,7 @@ data class BPMData(
         "error" -> "Connection Error"
         "initializing" -> "Initializing..."
         "buffering" -> "Buffering..."
+        "connecting" -> "Connecting..."  // createLoading(), the state before the first reading
         else -> "Unknown Status"
     }
 

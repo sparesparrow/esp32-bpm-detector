@@ -35,7 +35,8 @@ cmake_install.cmake
 
 # Dependency directories
 node_modules/
-lib/
+lib/*
+!lib/flatbuffers/
 
 # Environment and local files
 .env

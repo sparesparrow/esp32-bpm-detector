@@ -1,0 +1,13 @@
+{
+  "name": "flatbuffers",
+  "version": "24.3.25",
+  "description": "FlatBuffers C++ runtime headers (header-only), vendored from google/flatbuffers v24.3.25; same version as the Conan sparetools-flatbuffers package",
+  "license": "Apache-2.0",
+  "repository": { "type": "git", "url": "https://github.com/google/flatbuffers.git" },
+  "frameworks": "*",
+  "platforms": "*",
+  "build": {
+    "includeDir": "include",
+    "srcFilter": ["-<*>"]
+  }
+}

@@ -164,6 +164,7 @@ class BPMDataTest {
             "error" to "Connection Error",
             "initializing" to "Initializing...",
             "buffering" to "Buffering...",
+            "connecting" to "Connecting...",
             "unknown" to "Unknown Status",
             "random_status" to "Unknown Status"
         )
