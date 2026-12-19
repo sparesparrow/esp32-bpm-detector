@@ -83,10 +83,13 @@ Test execution with framework detection + learning:
 - Queries for learned test configurations
 - Captures successful test patterns
 - Supports coverage reporting
+- Reports the real verdict: `"success"` and the exit status are 0/true only when every collected
+  test passed (failures, errors and "no tests collected" all fail the run)
+- Learns only from passing runs; a failing run never creates or strengthens a configuration
 
 **Usage:**
 ```bash
-./run_tests.sh <project_root> <test_path> <coverage>
+./run_tests.sh <project_root> <test_path> <coverage>   # exit 0 = passed, 1 = failed
 ```
 
 ### Supporting Scripts

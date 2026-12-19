@@ -6,7 +6,8 @@
 #   test_path: Optional specific test file/directory
 #   coverage: true|false (default: false)
 #
-# Returns JSON with test results
+# Prints JSON with test results on stdout. Exit status: 0 when the tests passed,
+# 1 when any test failed or errored, none was collected, or no framework was found.
 #
 # LEARNING BEHAVIOR:
 #   1. Before execution: Query mcp-prompts for learned test configurations
@@ -20,6 +21,11 @@ TEST_PATH="${2:-}"
 COVERAGE="${3:-false}"
 
 cd "$PROJECT_ROOT"
+
+# Raw test output goes through a file: as a command-line argument it can exceed the
+# kernel's 128 KiB per-argument limit on a large suite.
+OUTPUT_FILE=$(mktemp)
+trap 'rm -f "$OUTPUT_FILE"' EXIT
 
 # Detect test framework based on files
 detect_framework() {
@@ -112,62 +118,47 @@ case "$FRAMEWORK" in
             PYTEST_OPTS+=("$TEST_PATH")
         fi
         
-        # Run pytest and capture output
-        PYTEST_OUTPUT=$(pytest "${PYTEST_OPTS[@]}" 2>&1 || true)
+        # Run pytest. Its exit status is the verdict: capture it without letting
+        # `set -e` abort and without masking it (`|| true` would make it always 0).
+        set +e
+        python3 -m pytest "${PYTEST_OPTS[@]}" > "$OUTPUT_FILE" 2>&1
         PYTEST_EXIT=$?
+        set -e
         
         # Parse pytest output
-        RESULT=$(python3 - <<'EOF' "$PYTEST_OUTPUT" "$PYTEST_EXIT" "$COVERAGE"
+        RESULT=$(python3 - "$OUTPUT_FILE" "$PYTEST_EXIT" "$COVERAGE" <<'EOF'
 import sys
 import json
 import re
 import os
 
-output = sys.argv[1]
+with open(sys.argv[1], encoding="utf-8", errors="replace") as f:
+    output = f.read()
 exit_code = int(sys.argv[2])
 coverage = sys.argv[3] == "true"
 
-# Parse test results
-passed = 0
-failed = 0
-skipped = 0
-errors = 0
+# Counts come from pytest's final summary line, e.g.
+# "==== 1 failed, 7 passed, 2 skipped, 1 error in 0.30s ====". Each count is optional
+# and they come in any order, so read them one by one from that line only.
+counts = {"passed": 0, "failed": 0, "skipped": 0, "error": 0, "xfailed": 0, "xpassed": 0}
 total_time = 0.0
+summary = None
+for line in reversed(output.splitlines()):
+    if re.match(r"^=+ .* in [\d.]+s", line) or re.match(r"^\d+ \w+.* in [\d.]+s", line):
+        summary = line
+        break
+if summary:
+    for n, kind in re.findall(r"(\d+) (passed|failed|skipped|errors?|xfailed|xpassed)", summary):
+        counts["error" if kind.startswith("error") else kind] += int(n)
+    t = re.search(r" in ([\d.]+)s", summary)
+    total_time = float(t.group(1)) if t else 0.0
+passed, failed, skipped, errors = counts["passed"], counts["failed"], counts["skipped"], counts["error"]
 
-# Extract summary line
-summary_pattern = r'=+ (\d+) failed.*?(\d+) passed.*?in ([\d.]+)s'
-summary_match = re.search(summary_pattern, output)
-
-if summary_match:
-    failed = int(summary_match.group(1))
-    passed = int(summary_match.group(2))
-    total_time = float(summary_match.group(3))
-else:
-    # Try alternative patterns
-    passed_match = re.search(r'(\d+) passed', output)
-    failed_match = re.search(r'(\d+) failed', output)
-    skipped_match = re.search(r'(\d+) skipped', output)
-    time_match = re.search(r'in ([\d.]+)s', output)
-    
-    if passed_match:
-        passed = int(passed_match.group(1))
-    if failed_match:
-        failed = int(failed_match.group(1))
-    if skipped_match:
-        skipped = int(skipped_match.group(1))
-    if time_match:
-        total_time = float(time_match.group(1))
-
-# Extract failed test details
+# Failed and errored tests from the "short test summary info" lines; node ids may hold
+# classes and parameters (tests/x.py::TestA::test_b[param]).
 failed_tests = []
-failed_pattern = r'FAILED ([\w/.]+::\w+) - (.+?)(?:\n|$)'
-for match in re.finditer(failed_pattern, output):
-    test_name = match.group(1)
-    error_msg = match.group(2)
-    failed_tests.append({
-        "test": test_name,
-        "error": error_msg
-    })
+for m in re.finditer(r"^(FAILED|ERROR) (\S+)(?: - (.*))?$", output, re.MULTILINE):
+    failed_tests.append({"test": m.group(2), "outcome": m.group(1).lower(), "error": m.group(3) or ""})
 
 # Load coverage data if available
 coverage_data = None
@@ -190,12 +181,14 @@ result = {
         "failed": failed,
         "skipped": skipped,
         "errors": errors,
-        "total": passed + failed + skipped
+        "total": passed + failed + skipped + errors
     },
     "execution_time": total_time,
     "failed_tests": failed_tests,
     "coverage": coverage_data,
-    "success": exit_code == 0,
+    # pytest exits 0 only when everything collected passed; 5 means nothing was collected.
+    "success": exit_code == 0 and failed == 0 and errors == 0,
+    "exit_code": exit_code,
     "raw_output": output
 }
 
@@ -207,15 +200,18 @@ EOF
     platformio)
         echo "🔧 Running PlatformIO tests..." >&2
         
-        PIO_OUTPUT=$(pio test 2>&1 || true)
+        set +e
+        pio test > "$OUTPUT_FILE" 2>&1
         PIO_EXIT=$?
+        set -e
         
-        RESULT=$(python3 - <<'EOF' "$PIO_OUTPUT" "$PIO_EXIT"
+        RESULT=$(python3 - "$OUTPUT_FILE" "$PIO_EXIT" <<'EOF'
 import sys
 import json
 import re
 
-output = sys.argv[1]
+with open(sys.argv[1], encoding="utf-8", errors="replace") as f:
+    output = f.read()
 exit_code = int(sys.argv[2])
 
 # Parse PlatformIO test output
@@ -233,6 +229,7 @@ result = {
         "total": passed + failed + ignored
     },
     "success": exit_code == 0 and failed == 0,
+    "exit_code": exit_code,
     "raw_output": output
 }
 
@@ -242,7 +239,7 @@ EOF
         ;;
         
     *)
-        echo '{"error": "No supported test framework detected"}' >&2
+        echo '{"error": "No supported test framework detected", "success": false}'
         exit 1
         ;;
 esac
@@ -257,12 +254,11 @@ FAILED=$(echo "$RESULT" | jq -r '.summary.failed // 0')
 TOTAL=$(echo "$RESULT" | jq -r '.summary.total // 0')
 SUCCESS=$(echo "$RESULT" | jq -r '.success // false')
 
-# Capture if tests passed or provided useful information
+# Only a passing run validates a configuration. A failing run says nothing about whether
+# the options were right, so it must neither create a "validated" config nor raise the
+# confidence of a learned one.
 USEFUL=false
 if [ "$SUCCESS" = "true" ] && [ "$TOTAL" -gt 0 ]; then
-    USEFUL=true
-elif [ "$FAILED" -gt 0 ] && [ "$TOTAL" -gt 0 ]; then
-    # Failed tests are also useful - they show what needs fixing
     USEFUL=true
 fi
 
@@ -349,5 +345,6 @@ PROMPT_EOF
     fi
 fi
 
-# Output results
+# Output results; the exit status repeats the verdict for callers that do not parse JSON.
 echo "$RESULT"
+[ "$SUCCESS" = "true" ]
