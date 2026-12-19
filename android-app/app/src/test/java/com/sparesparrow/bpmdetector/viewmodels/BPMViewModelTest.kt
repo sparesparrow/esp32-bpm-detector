@@ -6,7 +6,6 @@ import android.content.SharedPreferences
 import android.net.ConnectivityManager
 import android.net.wifi.WifiManager
 import androidx.arch.core.executor.testing.InstantTaskExecutorRule
-import androidx.lifecycle.LiveData
 import androidx.lifecycle.MutableLiveData
 import com.sparesparrow.bpmdetector.models.BPMData
 import com.sparesparrow.bpmdetector.services.BPMService
@@ -17,14 +16,18 @@ import kotlinx.coroutines.test.*
 import org.junit.*
 import org.junit.rules.TestWatcher
 import org.junit.runner.Description
-import org.junit.runner.RunWith
+import android.net.NetworkRequest
 import org.mockito.Mock
+import org.mockito.MockedConstruction
 import org.mockito.Mockito.*
 import org.mockito.MockitoAnnotations
-import org.mockito.junit.MockitoJUnitRunner
 
+/**
+ * The ViewModel registers a network callback in its constructor. In a JVM unit test
+ * NetworkRequest.Builder is an android.jar stub whose methods return null, so the builders
+ * created during a test are mocks that return themselves (mockConstruction, inline mock maker).
+ */
 @ExperimentalCoroutinesApi
-@RunWith(MockitoJUnitRunner::class)
 class BPMViewModelTest {
 
     @get:Rule
@@ -40,6 +43,9 @@ class BPMViewModelTest {
     private lateinit var mockSharedPreferences: SharedPreferences
 
     @Mock
+    private lateinit var mockEditor: SharedPreferences.Editor
+
+    @Mock
     private lateinit var mockConnectivityManager: ConnectivityManager
 
     @Mock
@@ -49,25 +55,54 @@ class BPMViewModelTest {
     private lateinit var mockBPMService: BPMService
 
     private lateinit var viewModel: BPMViewModel
+    private lateinit var requestBuilders: MockedConstruction<NetworkRequest.Builder>
+    private lateinit var serviceBpmData: MutableLiveData<BPMData>
+    private lateinit var serviceConnectionStatus: MutableLiveData<ConnectionStatus>
 
     @Before
     fun setUp() {
         MockitoAnnotations.openMocks(this)
 
-        // Setup Application mocks
+        requestBuilders = mockConstruction(NetworkRequest.Builder::class.java) { builder, _ ->
+            `when`(builder.addCapability(anyInt())).thenReturn(builder)
+            `when`(builder.addTransportType(anyInt())).thenReturn(builder)
+            `when`(builder.build()).thenReturn(mock(NetworkRequest::class.java))
+        }
+
+        // Application mocks
         `when`(mockApplication.getSharedPreferences(anyString(), anyInt())).thenReturn(mockSharedPreferences)
         `when`(mockApplication.getSystemService(Context.CONNECTIVITY_SERVICE)).thenReturn(mockConnectivityManager)
         `when`(mockApplication.getSystemService(Context.WIFI_SERVICE)).thenReturn(mockWifiManager)
-
-        // Setup WifiManager mock
+        `when`(mockApplication.applicationContext).thenReturn(mockApplication)
         `when`(mockWifiManager.isWifiEnabled).thenReturn(true)
+
+        // Preferences: saveSettings() chains edit().putX().apply()
+        `when`(mockSharedPreferences.getString(anyString(), any())).thenAnswer { it.arguments[1] }
+        `when`(mockSharedPreferences.getLong(anyString(), anyLong())).thenAnswer { it.arguments[1] }
+        `when`(mockSharedPreferences.edit()).thenReturn(mockEditor)
+        `when`(mockEditor.putString(anyString(), any())).thenReturn(mockEditor)
+        `when`(mockEditor.putLong(anyString(), anyLong())).thenReturn(mockEditor)
+
+        // Service LiveData: real objects, so observers can be checked directly
+        serviceBpmData = MutableLiveData()
+        serviceConnectionStatus = MutableLiveData()
+        `when`(mockBPMService.bpmData).thenReturn(serviceBpmData)
+        `when`(mockBPMService.connectionStatus).thenReturn(serviceConnectionStatus)
 
         viewModel = BPMViewModel(mockApplication)
     }
 
+    @Test
+    fun `init should register a WiFi network callback`() {
+        verify(mockConnectivityManager).registerNetworkCallback(
+            any(NetworkRequest::class.java), any(ConnectivityManager.NetworkCallback::class.java)
+        )
+    }
+
     @After
     fun tearDown() {
-        viewModel.clearBPMService()
+        if (::viewModel.isInitialized) viewModel.clearBPMService()
+        if (::requestBuilders.isInitialized) requestBuilders.close()
     }
 
     @Test
@@ -77,20 +112,15 @@ class BPMViewModelTest {
         // When - Check initial state
         val bpmData = viewModel.bpmDataFlow.value
 
-        // Then - Should be loading state
+        // Then - Should be the loading state from BPMData.createLoading()
         Assert.assertNotNull(bpmData)
-        Assert.assertEquals("loading", bpmData?.status)
-        Assert.assertEquals(0.0f, bpmData?.bpm ?: 0.0f)
+        Assert.assertEquals("connecting", bpmData?.status)
+        Assert.assertEquals(0.0f, bpmData?.bpm ?: -1f)
     }
 
     @Test
     fun `setBPMService should observe service LiveData`() {
         // Given
-        val mockBPMData = MutableLiveData<BPMData>()
-        val mockConnectionStatus = MutableLiveData<ConnectionStatus>()
-
-        `when`(mockBPMService.bpmData).thenReturn(mockBPMData)
-        `when`(mockBPMService.connectionStatus).thenReturn(mockConnectionStatus)
         `when`(mockBPMService.isPolling()).thenReturn(true)
         `when`(mockBPMService.getServerIp()).thenReturn("192.168.1.100")
 
@@ -100,22 +130,19 @@ class BPMViewModelTest {
         // Then
         Assert.assertEquals(true, viewModel.isServiceRunning.value)
         Assert.assertEquals("192.168.1.100", viewModel.serverIp.value)
+        Assert.assertTrue(serviceBpmData.hasObservers())
+        Assert.assertTrue(serviceConnectionStatus.hasObservers())
 
-        // Verify observers were added
-        verify(mockBPMService.bpmData).observeForever(any())
-        verify(mockBPMService.connectionStatus).observeForever(any())
+        // Data from the service reaches the ViewModel
+        serviceBpmData.value = BPMData(bpm = 128f, status = "detecting")
+        Assert.assertEquals(128f, viewModel.bpmDataFlow.value?.bpm)
     }
 
     @Test
     fun `clearBPMService should remove observers and reset state`() {
         // Given
-        val mockBPMData = MutableLiveData<BPMData>()
-        val mockConnectionStatus = MutableLiveData<ConnectionStatus>()
-
-        `when`(mockBPMService.bpmData).thenReturn(mockBPMData)
-        `when`(mockBPMService.connectionStatus).thenReturn(mockConnectionStatus)
         `when`(mockBPMService.isPolling()).thenReturn(true)
-
+        `when`(mockBPMService.getServerIp()).thenReturn("192.168.4.1")
         viewModel.setBPMService(mockBPMService)
 
         // When
@@ -123,23 +150,15 @@ class BPMViewModelTest {
 
         // Then
         Assert.assertEquals(false, viewModel.isServiceRunning.value)
-
-        // Verify observers were removed
-        verify(mockBPMService.bpmData).removeObserver(any())
-        verify(mockBPMService.connectionStatus).removeObserver(any())
+        Assert.assertFalse(serviceBpmData.hasObservers())
+        Assert.assertFalse(serviceConnectionStatus.hasObservers())
     }
 
     @Test
     fun `updateServerIp should update both ViewModel and service`() {
         // Given
-        val mockBPMData = MutableLiveData<BPMData>()
-        val mockConnectionStatus = MutableLiveData<ConnectionStatus>()
-
-        `when`(mockBPMService.bpmData).thenReturn(mockBPMData)
-        `when`(mockBPMService.connectionStatus).thenReturn(mockConnectionStatus)
         `when`(mockBPMService.isPolling()).thenReturn(false)
         `when`(mockBPMService.getServerIp()).thenReturn("192.168.1.100")
-
         viewModel.setBPMService(mockBPMService)
 
         // When
@@ -148,118 +167,111 @@ class BPMViewModelTest {
         // Then
         Assert.assertEquals("192.168.1.200", viewModel.serverIp.value)
         verify(mockBPMService).setServerIp("192.168.1.200")
+        verify(mockEditor).putString("server_ip", "192.168.1.200")
     }
 
     @Test
     fun `updatePollingInterval should clamp values and update service`() {
         // Given
-        val mockBPMData = MutableLiveData<BPMData>()
-        val mockConnectionStatus = MutableLiveData<ConnectionStatus>()
-
-        `when`(mockBPMService.bpmData).thenReturn(mockBPMData)
-        `when`(mockBPMService.connectionStatus).thenReturn(mockConnectionStatus)
         `when`(mockBPMService.isPolling()).thenReturn(false)
-
+        `when`(mockBPMService.getServerIp()).thenReturn("192.168.4.1")
         viewModel.setBPMService(mockBPMService)
 
-        // When - Test clamping
-        viewModel.updatePollingInterval(50L)  // Too low
-        viewModel.updatePollingInterval(3000L) // Too high
-        viewModel.updatePollingInterval(750L) // Valid
+        // When / Then - too low is clamped to the minimum
+        viewModel.updatePollingInterval(50L)
+        Assert.assertEquals(100L, viewModel.pollingInterval.value)
 
-        // Then
-        Assert.assertEquals(100L, viewModel.pollingInterval.value) // Clamped to min
-        Assert.assertEquals(750L, viewModel.pollingInterval.value) // Valid value
+        // When / Then - too high is clamped to the maximum
+        viewModel.updatePollingInterval(3000L)
+        Assert.assertEquals(2000L, viewModel.pollingInterval.value)
+
+        // When / Then - a valid value is kept
+        viewModel.updatePollingInterval(750L)
+        Assert.assertEquals(750L, viewModel.pollingInterval.value)
 
         verify(mockBPMService).setPollingInterval(100L)
+        verify(mockBPMService).setPollingInterval(2000L)
         verify(mockBPMService).setPollingInterval(750L)
     }
 
     @Test
     fun `getFormattedBpm should return formatted string or dash when null`() {
-        // Given - Initial loading state
+        // Given - Initial loading state (bpm = 0)
+        Assert.assertEquals("--", viewModel.getFormattedBpm())
 
-        // When
-        val formatted = viewModel.getFormattedBpm()
+        // When - a reading arrives from the service
+        `when`(mockBPMService.getServerIp()).thenReturn("192.168.4.1")
+        viewModel.setBPMService(mockBPMService)
+        serviceBpmData.value = BPMData(bpm = 120.5f, status = "detecting")
 
         // Then
-        Assert.assertEquals("--", formatted)
+        Assert.assertEquals("%.1f".format(120.5f), viewModel.getFormattedBpm())
     }
 
     @Test
     fun `getConfidencePercentage should return percentage or zero when null`() {
         // Given - Initial loading state
+        Assert.assertEquals(0, viewModel.getConfidencePercentage())
 
         // When
-        val confidence = viewModel.getConfidencePercentage()
+        `when`(mockBPMService.getServerIp()).thenReturn("192.168.4.1")
+        viewModel.setBPMService(mockBPMService)
+        serviceBpmData.value = BPMData(bpm = 120f, confidence = 0.87f, status = "detecting")
 
         // Then
-        Assert.assertEquals(0, confidence)
+        Assert.assertEquals(87, viewModel.getConfidencePercentage())
     }
 
     @Test
-    fun `getStatusDescription should return disconnected when no data`() {
-        // Given - Initial loading state
+    fun `getStatusDescription should describe the loading state as connecting`() {
+        // Given - Initial loading state (status "connecting")
 
         // When
         val status = viewModel.getStatusDescription()
 
         // Then
-        Assert.assertEquals("Disconnected", status)
+        Assert.assertEquals("Connecting...", status)
     }
 
     @Test
     fun `getConnectionStatusDescription should handle all connection states`() {
         // Given
-        val mockBPMData = MutableLiveData<BPMData>()
-        val mockConnectionStatus = MutableLiveData<ConnectionStatus>()
-
-        `when`(mockBPMService.bpmData).thenReturn(mockBPMData)
-        `when`(mockBPMService.connectionStatus).thenReturn(mockConnectionStatus)
         `when`(mockBPMService.isPolling()).thenReturn(false)
-
+        `when`(mockBPMService.getServerIp()).thenReturn("192.168.4.1")
         viewModel.setBPMService(mockBPMService)
 
-        // When - Test CONNECTED
-        mockConnectionStatus.value = ConnectionStatus.CONNECTED
-        var status = viewModel.getConnectionStatusDescription()
-        Assert.assertEquals("Connected", status)
+        val expected = mapOf(
+            ConnectionStatus.CONNECTED to "Connected",
+            ConnectionStatus.CONNECTING to "Connecting...",
+            ConnectionStatus.SEARCHING to "Searching for device...",
+            ConnectionStatus.DISCONNECTED to "Disconnected",
+            ConnectionStatus.ERROR to "Connection Error"
+        )
+        for ((state, text) in expected) {
+            // When
+            serviceConnectionStatus.value = state
 
-        // When - Test CONNECTING
-        mockConnectionStatus.value = ConnectionStatus.CONNECTING
-        status = viewModel.getConnectionStatusDescription()
-        Assert.assertEquals("Connecting...", status)
-
-        // When - Test DISCONNECTED
-        mockConnectionStatus.value = ConnectionStatus.DISCONNECTED
-        status = viewModel.getConnectionStatusDescription()
-        Assert.assertEquals("Disconnected", status)
-
-        // When - Test ERROR
-        mockConnectionStatus.value = ConnectionStatus.ERROR
-        status = viewModel.getConnectionStatusDescription()
-        Assert.assertEquals("Connection Error", status)
+            // Then
+            Assert.assertEquals(text, viewModel.getConnectionStatusDescription())
+        }
     }
 
     @Test
     fun `startMonitoring and stopMonitoring should call service methods`() {
         // Given
-        val mockBPMData = MutableLiveData<BPMData>()
-        val mockConnectionStatus = MutableLiveData<ConnectionStatus>()
-
-        `when`(mockBPMService.bpmData).thenReturn(mockBPMData)
-        `when`(mockBPMService.connectionStatus).thenReturn(mockConnectionStatus)
         `when`(mockBPMService.isPolling()).thenReturn(false)
-
+        `when`(mockBPMService.getServerIp()).thenReturn("192.168.4.1")
         viewModel.setBPMService(mockBPMService)
 
         // When
         viewModel.startMonitoring()
+        Assert.assertEquals(true, viewModel.isServiceRunning.value)
         viewModel.stopMonitoring()
 
         // Then
         verify(mockBPMService).startPolling()
         verify(mockBPMService).stopPolling()
+        Assert.assertEquals(false, viewModel.isServiceRunning.value)
     }
 }
 

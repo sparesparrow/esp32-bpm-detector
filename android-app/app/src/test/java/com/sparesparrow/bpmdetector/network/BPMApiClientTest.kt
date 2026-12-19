@@ -100,8 +100,9 @@ class BPMApiClientTest {
 
     @Test
     fun `getBPMDataWithRetry should retry on network failures`() = runTest {
-        // Given - First two calls fail, third succeeds
-        mockWebServer.enqueue(MockResponse().setResponseCode(500))
+        // Given - First two calls fail at the network level, third succeeds.
+        // (An HTTP 500 is a response, not a network failure: it is returned, not retried.)
+        mockWebServer.enqueue(MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AT_START))
         mockWebServer.enqueue(MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AT_START))
         mockWebServer.enqueue(MockResponse().setBody("""{"bpm": 120.0, "confidence": 0.8, "signal_level": 0.6, "status": "detecting", "timestamp": 1234567890}""").setResponseCode(200))
 
@@ -150,7 +151,7 @@ class BPMApiClientTest {
             {
                 "status": "ok",
                 "uptime": 3600,
-                "heap_free": 245760
+                "heap": 245760
             }
         """.trimIndent()
 
@@ -165,7 +166,8 @@ class BPMApiClientTest {
         Assert.assertNotNull(health)
         Assert.assertEquals("ok", health?.status)
         Assert.assertEquals(3600L, health?.uptime)
-        Assert.assertEquals(245760, health?.heapFree)
+        // Firmware /api/v1/system/health sends "heap" (src/api_endpoints.cpp); heapFree is a Long
+        Assert.assertEquals(245760L, health?.heapFree)
     }
 
     @Test
@@ -175,7 +177,7 @@ class BPMApiClientTest {
             {
                 "status": "ok",
                 "uptime": 3600,
-                "heap_free": 245760
+                "heap": 245760
             }
         """.trimIndent()
 
@@ -195,7 +197,7 @@ class BPMApiClientTest {
             {
                 "status": "error",
                 "uptime": 0,
-                "heap_free": 0
+                "heap": 0
             }
         """.trimIndent()
 
@@ -239,7 +241,8 @@ class BPMApiClientTest {
 
         // Then
         val connectionInfo = client.getConnectionInfo()
-        Assert.assertEquals("Connected to: http://192.168.1.100", connectionInfo)
+        // ESP32 soft-AP address, as in BPMService and the settings screen
+        Assert.assertEquals("Connected to: http://192.168.4.1", connectionInfo)
     }
 
     @Test
