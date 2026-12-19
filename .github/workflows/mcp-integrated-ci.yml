@@ -113,8 +113,7 @@ jobs:
           conan install . --build=missing || true
 
       - name: Build firmware
-        continue-on-error: true
-        run: pio run -e ${{ env.PIO_ENV }} || echo "ESP32 build completed with warnings"
+        run: pio run -e ${{ env.PIO_ENV }}
 
       - uses: actions/upload-artifact@v4
         if: always()
