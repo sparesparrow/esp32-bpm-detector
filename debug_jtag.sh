@@ -1,18 +1,26 @@
 #!/bin/bash
 # Script to start JTAG debugging session for ESP32-S3
 
+cd "$(dirname "$0")" || exit 1
 LOG_FILE=".cursor/debug.log"
 OPENOCD_CFG="openocd.cfg"
+ELF=".pio/build/esp32-s3/firmware.elf"
+
+if ! source scripts/find_openocd.sh; then
+    echo "Error: OpenOCD not found. Install: pio pkg install --global --tool tool-openocd-esp32"
+    exit 1
+fi
+echo "Using OpenOCD: $OPENOCD_BIN"
 
 echo "Starting OpenOCD for ESP32-S3 JTAG debugging..."
 echo "Log file: $LOG_FILE"
 
 # Clear log file
 mkdir -p .cursor
-> "$LOG_FILE"
+: > "$LOG_FILE"
 
 # Start OpenOCD in background
-openocd -f "$OPENOCD_CFG" > openocd.log 2>&1 &
+"$OPENOCD_BIN" -f "$OPENOCD_CFG" > openocd.log 2>&1 &
 OPENOCD_PID=$!
 
 echo "OpenOCD started with PID: $OPENOCD_PID"
@@ -27,7 +35,7 @@ if ! kill -0 $OPENOCD_PID 2>/dev/null; then
 fi
 
 echo "OpenOCD is running. You can now:"
-echo "1. Connect GDB: xtensa-esp32s3-elf-gdb -x gdbinit"
+echo "1. Connect GDB: xtensa-esp32s3-elf-gdb -x gdbinit $ELF"
 echo "2. Or use PlatformIO debugger"
 echo ""
 echo "Monitoring log file: $LOG_FILE"
